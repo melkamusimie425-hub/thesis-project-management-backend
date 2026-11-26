@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
@@ -25,7 +26,7 @@ class AvatarController extends Controller
             if ($request->hasFile('avatar')) {
                 $file = $request->file('avatar');
                 if ($file && $file->isValid()) {
-                    $ext      = strtolower($file->getClientOriginalExtension()) ?: 'jpg';
+                    $ext = strtolower($file->getClientOriginalExtension()) ?: 'jpg';
                     $contents = file_get_contents($file->getRealPath());
                     if ($contents && $this->isImage($contents)) {
                         return $this->save($user, $contents, $ext);
@@ -39,7 +40,7 @@ class AvatarController extends Controller
                 $json = @json_decode($raw, true);
                 if (isset($json['data']) && is_string($json['data'])) {
                     if (preg_match('/^data:image\/(\w+);base64,(.+)$/s', $json['data'], $m)) {
-                        $ext      = strtolower($m[1] === 'jpeg' ? 'jpg' : $m[1]);
+                        $ext = strtolower($m[1] === 'jpeg' ? 'jpg' : $m[1]);
                         $contents = base64_decode($m[2], true);
                         if ($contents && $this->isImage($contents)) {
                             return $this->save($user, $contents, $ext);
@@ -52,11 +53,12 @@ class AvatarController extends Controller
                 if (str_starts_with($ct, 'image/')) {
                     if ($this->isImage($raw)) {
                         $ext = match (true) {
-                            str_contains($ct, 'png')  => 'png',
-                            str_contains($ct, 'gif')  => 'gif',
+                            str_contains($ct, 'png') => 'png',
+                            str_contains($ct, 'gif') => 'gif',
                             str_contains($ct, 'webp') => 'webp',
-                            default                   => 'jpg',
+                            default => 'jpg',
                         };
+
                         return $this->save($user, $raw, $ext);
                     }
                 }
@@ -64,13 +66,13 @@ class AvatarController extends Controller
 
             return response()->json([
                 'message' => 'Please select a valid image file (JPG, PNG, GIF or WEBP).',
-                'errors'  => ['avatar' => ['No valid image received.']],
+                'errors' => ['avatar' => ['No valid image received.']],
             ], 422);
 
         } catch (Throwable $e) {
             return response()->json([
-                'message' => 'Upload failed: ' . $e->getMessage(),
-                'errors'  => ['avatar' => [$e->getMessage()]],
+                'message' => 'Upload failed: '.$e->getMessage(),
+                'errors' => ['avatar' => [$e->getMessage()]],
             ], 500);
         }
     }
@@ -89,7 +91,8 @@ class AvatarController extends Controller
             // Try the direct path first (new portable location: storage/app/avatars/)
             if (Storage::disk('local')->exists($user->avatar_path)) {
                 $contents = Storage::disk('local')->get($user->avatar_path);
-                $mime     = $this->detectMime($contents);
+                $mime = $this->detectMime($contents);
+
                 return response($contents, 200)
                     ->header('Content-Type', $mime)
                     ->header('Cache-Control', 'public, max-age=86400')
@@ -97,10 +100,11 @@ class AvatarController extends Controller
             }
 
             // Fallback: try private/ prefix (old location)
-            $privatePath = 'private/' . $user->avatar_path;
+            $privatePath = 'private/'.$user->avatar_path;
             if (Storage::disk('local')->exists($privatePath)) {
                 $contents = Storage::disk('local')->get($privatePath);
-                $mime     = $this->detectMime($contents);
+                $mime = $this->detectMime($contents);
+
                 return response($contents, 200)
                     ->header('Content-Type', $mime)
                     ->header('Cache-Control', 'public, max-age=86400')
@@ -128,7 +132,7 @@ class AvatarController extends Controller
                     Storage::disk('local')->delete($user->avatar_path);
                 }
                 // Remove from old private/ location if it exists
-                $privatePath = 'private/' . $user->avatar_path;
+                $privatePath = 'private/'.$user->avatar_path;
                 if (Storage::disk('local')->exists($privatePath)) {
                     Storage::disk('local')->delete($privatePath);
                 }
@@ -145,29 +149,39 @@ class AvatarController extends Controller
 
     // ── Private helpers ───────────────────────────────────────────────
 
-    private function save(User $user, string $contents, string $ext): \Illuminate\Http\JsonResponse
+    private function save(User $user, string $contents, string $ext): JsonResponse
     {
-        // Delete old avatar from both possible locations
+        // ── Save to disk (works locally) ──────────────────────────────
         if ($user->avatar_path) {
             if (Storage::disk('local')->exists($user->avatar_path)) {
                 Storage::disk('local')->delete($user->avatar_path);
             }
-            // Also try the private path for backwards compatibility
-            $privatePath = 'private/' . $user->avatar_path;
+            $privatePath = 'private/'.$user->avatar_path;
             if (Storage::disk('local')->exists($privatePath)) {
                 Storage::disk('local')->delete($privatePath);
             }
         }
 
-        // Store in storage/app/avatars/{user_id}/photo.{ext}
-        // This folder is tracked by Git so photos survive PC transfers
         $path = "avatars/{$user->id}/photo.{$ext}";
         Storage::disk('local')->put($path, $contents);
-        $user->update(['avatar_path' => $path]);
+
+        // ── Also save as base64 data-URI in DB (survives Render deploys) ──
+        $mime = match ($ext) {
+            'png' => 'image/png',
+            'gif' => 'image/gif',
+            'webp' => 'image/webp',
+            default => 'image/jpeg',
+        };
+        $dataUri = "data:{$mime};base64,".base64_encode($contents);
+
+        $user->update([
+            'avatar_path' => $path,
+            'avatar_data' => $dataUri,
+        ]);
 
         return response()->json([
-            'message'    => 'Profile photo updated successfully.',
-            'avatar_url' => url("/api/avatar/{$user->id}") . '?t=' . time(),
+            'message' => 'Profile photo updated successfully.',
+            'avatar_url' => $dataUri,  // return data-URI directly — works on any host
         ]);
     }
 
@@ -179,24 +193,44 @@ class AvatarController extends Controller
         }
         $b = $data;
         // JPEG
-        if ("\xFF\xD8\xFF" === substr($b, 0, 3)) return true;
+        if (substr($b, 0, 3) === "\xFF\xD8\xFF") {
+            return true;
+        }
         // PNG
-        if ("\x89PNG" === substr($b, 0, 4)) return true;
+        if (substr($b, 0, 4) === "\x89PNG") {
+            return true;
+        }
         // GIF
-        if ('GIF8' === substr($b, 0, 4)) return true;
+        if (substr($b, 0, 4) === 'GIF8') {
+            return true;
+        }
         // WEBP
-        if ('RIFF' === substr($b, 0, 4) && strlen($b) >= 12 && 'WEBP' === substr($b, 8, 4)) return true;
+        if (substr($b, 0, 4) === 'RIFF' && strlen($b) >= 12 && substr($b, 8, 4) === 'WEBP') {
+            return true;
+        }
+
         return false;
     }
 
     /** Detect MIME type from magic bytes. */
     private function detectMime(string $data): string
     {
-        if (strlen($data) < 4) return 'application/octet-stream';
-        if ("\xFF\xD8\xFF" === substr($data, 0, 3)) return 'image/jpeg';
-        if ("\x89PNG"      === substr($data, 0, 4)) return 'image/png';
-        if ('GIF8'         === substr($data, 0, 4)) return 'image/gif';
-        if ('RIFF'         === substr($data, 0, 4)) return 'image/webp';
+        if (strlen($data) < 4) {
+            return 'application/octet-stream';
+        }
+        if (substr($data, 0, 3) === "\xFF\xD8\xFF") {
+            return 'image/jpeg';
+        }
+        if (substr($data, 0, 4) === "\x89PNG") {
+            return 'image/png';
+        }
+        if (substr($data, 0, 4) === 'GIF8') {
+            return 'image/gif';
+        }
+        if (substr($data, 0, 4) === 'RIFF') {
+            return 'image/webp';
+        }
+
         return 'image/jpeg';
     }
 }

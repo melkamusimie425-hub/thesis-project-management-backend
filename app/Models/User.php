@@ -14,7 +14,7 @@ use Laravel\Sanctum\HasApiTokens;
 
 #[Fillable([
     'first_name', 'middle_name', 'last_name', 'gender', 'id_number',
-    'email', 'phone', 'program', 'role', 'salutation', 'password', 'is_active', 'avatar_path',
+    'email', 'phone', 'program', 'role', 'salutation', 'password', 'is_active', 'avatar_path', 'avatar_data',
 ])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable
@@ -45,12 +45,17 @@ class User extends Authenticatable
 
     public function getAvatarUrlAttribute(): ?string
     {
-        if (! $this->avatar_path) {
-            return null;
+        // Priority 1: base64 data stored directly in DB (survives Render deploys)
+        if ($this->avatar_data) {
+            return $this->avatar_data; // already a full data:image/...;base64,... URI
         }
 
-        // Serve through our own API endpoint — no symlink needed on Windows.
-        return url("/api/avatar/{$this->id}");
+        // Priority 2: file path on disk (local dev)
+        if ($this->avatar_path) {
+            return url("/api/avatar/{$this->id}");
+        }
+
+        return null;
     }
 
     public function getInitialsAttribute(): string
